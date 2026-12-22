@@ -245,3 +245,24 @@ extension LiveTests {
         #expect(try container.mainContext.fetchCount(FetchDescriptor<TaskItem>()) == 1)
     }
 }
+
+extension LiveTests {
+    @Test func nativeMenuSavesTheOpenEditorAndRespectsARejectedDraft() async throws {
+        let container = try store()
+        let live = MacLiveController(context: container.mainContext, presentUI: false)
+        live.write("Original")
+        let task = try #require(live.note)
+        let reject = live.prepareMenuCompletion.sink { $0.allowed = false }
+        #expect(live.completeFromMenu() == nil)
+        #expect(!task.isCompleted && !live.completing)
+        reject.cancel()
+        let save = live.prepareMenuCompletion.sink { request in
+            request.allowed = live.commitDraft("Final title", editingNoteID: task.id)
+        }
+        let completion = try #require(live.completeFromMenu())
+        save.cancel()
+        #expect(task.title == "Final title")
+        await completion.value
+        #expect(task.isCompleted && live.note == nil)
+    }
+}

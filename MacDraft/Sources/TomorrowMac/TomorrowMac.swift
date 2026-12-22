@@ -41,7 +41,7 @@ struct MacLiveCommands: Commands {
     var body: some Commands {
         CommandMenu("Live") {
             Button("Open Live Task") { live.show() }.keyboardShortcut("l", modifiers: [.command, .shift])
-            Button("Complete Live Task") { live.complete() }
+            Button("Complete Live Task") { live.completeFromMenu() }
                 .disabled(live.note == nil || live.completing)
         }
     }

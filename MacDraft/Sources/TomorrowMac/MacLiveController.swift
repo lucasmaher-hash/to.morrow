@@ -272,9 +272,27 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         button.setAccessibilityLabel(pinned.map { "to.morrow Live: \($0)" } ?? "to.morrow Live")
     }
 
+    /// The native command can run while a SwiftUI field editor still owns
+    /// unsaved text. Finish that edit synchronously before starting the strike.
+    final class CompletionRequest {
+        var allowed = true
+    }
+    let prepareMenuCompletion = PassthroughSubject<CompletionRequest, Never>()
+
+    @discardableResult
+    func completeFromMenu() -> Task<Void, Never>? {
+        guard let target = note, !completing else { return nil }
+        let request = CompletionRequest()
+        prepareMenuCompletion.send(request)
+        guard request.allowed, note === target else { return nil }
+        return complete()
+    }
+
     @discardableResult
     func complete() -> Task<Void, Never>? {
         guard let task = note, !completing else { return nil }
+        reloadFromStore()
+        guard note === task else { return nil }
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         completing = true; stroke = 0; completionOpacity = 1; error = nil
         completion = Task { @MainActor [weak self] in
@@ -432,6 +450,11 @@ struct LiveWell: View {
         .background(LiveWindowReader { ownerWindow = $0 })
         .onChange(of: focused) { _, isFocused in
             if !isFocused { commit() }
+        }
+        .onReceive(live.prepareMenuCompletion) { request in
+            guard edit != nil else { return }
+            guard hasText, commit() else { request.allowed = false; return }
+            focused = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .livePopoverWillClose, object: live)) { _ in
             guard transfer == nil else { return }
