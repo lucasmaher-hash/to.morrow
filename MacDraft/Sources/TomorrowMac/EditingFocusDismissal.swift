@@ -5,12 +5,14 @@ import AppKit
 /// Observe the existing event without consuming it: a click outside the current
 /// editor ends editing, and the clicked control still receives its action.
 struct EditingFocusDismissal: NSViewRepresentable {
+    let showArchive: () -> Void
     func makeNSView(context: Context) -> FocusView { FocusView() }
-    func updateNSView(_ nsView: FocusView, context: Context) {}
+    func updateNSView(_ nsView: FocusView, context: Context) { nsView.showArchive = showArchive }
     static func dismantleNSView(_ view: FocusView, coordinator: ()) { view.stop() }
     final class FocusView: NSView {
         private var monitor: Any?
         private weak var initializedWindow: NSWindow?
+        var showArchive: (() -> Void)?
         override var acceptsFirstResponder: Bool { true }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -27,9 +29,17 @@ struct EditingFocusDismissal: NSViewRepresentable {
                     window.makeFirstResponder(self)
                 }
             }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                guard let self, let window = self.window, event.window === window,
-                      let editor = window.firstResponder as? NSTextView else { return event }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                if event.type == .keyDown {
+                    // Resolve the Archive shortcut before AppKit's text selection commands.
+                    guard window.isKeyWindow,
+                          event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
+                          event.charactersIgnoringModifiers?.lowercased() == "a" else { return event }
+                    self.showArchive?()
+                    return nil
+                }
+                guard let editor = window.firstResponder as? NSTextView else { return event }
                 if MacEditingRegions.keepsFocus(editor: editor, event: event) { return event }
                 let target = (editor.delegate as? NSTextField) ?? editor
                 let point = target.convert(event.locationInWindow, from: nil)

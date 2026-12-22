@@ -130,16 +130,36 @@ import Shove95Kit
 /// CloudKit does not allow uniqueness constraints; match the phone's oldest-wins
 /// rule without deleting or rewriting remotely owned records.
 @MainActor enum MacWorkspaceRecords {
+    /// Settings must still offer a way to correct a name collision. Only
+    /// duplicate copies of the same workspace ID are hidden there.
+    static func editable(_ records: [Workspace]) -> [Workspace] {
+        var ids = Set<String>()
+        return records.sorted { $0.createdAt < $1.createdAt }
+            .filter { ids.insert($0.id).inserted }
+            .sorted { $0.isDefault && !$1.isDefault }
+    }
+
     static func unique(_ records: [Workspace]) -> [Workspace] {
-        let sorted = records.sorted { $0.createdAt < $1.createdAt }
-        var ids = Set<String>(), names = Set<String>()
-        let byID = sorted.filter { ids.insert($0.id).inserted }
-            .sorted { $0.isDefault != $1.isDefault ? $0.isDefault : $0.createdAt < $1.createdAt }
-        return byID.filter {
-            let name = $0.name.trimmingCharacters(in: .whitespaces).lowercased()
+        var names = Set<String>()
+        return editable(records).filter {
+            let name = normalized($0.name)
             return name.isEmpty || names.insert(name).inserted
         }
     }
+
+    private static func normalized(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func nameProblem(_ raw: String, for id: String? = nil, in records: [Workspace]) -> String? {
+        let name = normalized(raw)
+        if name.isEmpty { return "Enter a workspace name." }
+        if records.contains(where: { $0.id != id && normalized($0.name) == name }) {
+            return "This workspace name is already in use."
+        }
+        return nil
+    }
+
 }
 
 @MainActor final class MacCloudAppDelegate: NSObject, NSApplicationDelegate {

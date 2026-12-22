@@ -34,3 +34,21 @@ import Shove95Kit
         #expect(restored.name(.today) == Bucket.today.displayName)
     }
 }
+
+extension SettingsTests {
+    @Test func workspaceRenameCannotHideAWorkspaceOrLeaveItBlank() {
+        let personal = Workspace(id: Workspace.defaultID, name: "Personal")
+        let work = Workspace(id: Workspace.workID, name: "Work")
+        let research = Workspace(id: "research", name: "Research")
+        let all = [personal, work, research]
+        #expect(MacWorkspaceRecords.nameProblem("  WORK ", for: research.id, in: all) != nil)
+        #expect(MacWorkspaceRecords.nameProblem("  ", for: research.id, in: all) != nil)
+        #expect(MacWorkspaceRecords.nameProblem("work", for: work.id, in: all) == nil)
+        #expect(MacWorkspaceRecords.nameProblem("Project", in: all) == nil)
+        research.name = " Work "
+        #expect(MacWorkspaceRecords.unique(all).count == 2)
+        #expect(MacWorkspaceRecords.editable(all + [work]).count == 3)
+        research.name = "Project"
+        #expect(MacWorkspaceRecords.unique(all).count == 3)
+    }
+}

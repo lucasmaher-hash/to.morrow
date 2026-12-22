@@ -18,7 +18,10 @@ struct MacWorkspacePicker: View {
     @State private var pressToken = 0
     @Query(sort: \Workspace.createdAt) private var workspaceRecords: [Workspace]
     private var workspaces: [Workspace] { MacWorkspaceRecords.unique(workspaceRecords) }
-    private var choices: [(String, String)] { workspaces.map { ($0.id, $0.name) } }
+    private var choices: [(String, String)] {
+        let options = workspaces.map { ($0.id, $0.name) }
+        return workspaces.contains(where: \.isDefault) ? options : [(Workspace.defaultID, "Personal")] + options
+    }
     private var current: String { choices.first { $0.0 == selection }?.1 ?? "Personal" }
     private var width: CGFloat {
         let font = settings.face == "Retro" ? (NSFont(name: AppFace.pixelPostScriptName, size: labelSize * 1.22) ?? NSFont.systemFont(ofSize: labelSize)) : NSFont.systemFont(ofSize: labelSize)
@@ -72,11 +75,14 @@ struct MacWorkspacePicker: View {
                     }
                     }.background(MacScrollIndicators())
                     }.frame(height: min(CGFloat(max(0, choices.count - 1)) * height, 300))
+                        // A clipped scroll view can still swallow clicks on the first rows.
+                        .allowsHitTesting(isOpen)
                         .scrollIndicators(.hidden)
                 }
                 .padding(.horizontal, horizontalPadding)
                 .frame(width: width, height: isOpen ? height + min(CGFloat(max(0, choices.count - 1)) * height, 300) : height, alignment: .top)
                 .clipped()
+                .contentShape(Rectangle())
                 .skeuGlass(RoundedRectangle(cornerRadius: height / 2, style: .continuous), height: height, rasterized: false)
                 .background(RoundedRectangle(cornerRadius: height / 2, style: .continuous).fill(skeu.canvas))
                 .scaleEffect(reduceMotion || !swollen ? 1 : SkeuMotion.pressGrow, anchor: .topLeading)

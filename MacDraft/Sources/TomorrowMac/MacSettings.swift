@@ -85,6 +85,10 @@ struct MacSettingsView: View {
     private var workspaces: [Workspace] { MacWorkspaceRecords.unique(workspaceRecords) }
     @Query(sort: \TaskItem.sortOrder) private var tasks: [TaskItem]
     @State private var newWorkspace = ""
+    @State private var workspaceDrafts: [String: String] = [:]
+    @FocusState private var editingWorkspace: String?
+    private var editableWorkspaces: [Workspace] { MacWorkspaceRecords.editable(workspaceRecords) }
+    private var newNameProblem: String? { MacWorkspaceRecords.nameProblem(newWorkspace, in: editableWorkspaces) }
     @State private var pendingDelete: Workspace?
     @State private var panel: String?
     @State private var timeRulesFor: Bucket?
@@ -150,9 +154,12 @@ struct MacSettingsView: View {
             }
             group("WORKSPACES") {
                 VStack(spacing: 10) {
-                    ForEach(workspaces) { workspace in
+                    ForEach(editableWorkspaces) { workspace in
+                        let name = workspaceDrafts[workspace.id] ?? workspace.name
                         HStack(spacing: 8) {
-                            nameField(Binding(get: { workspace.name }, set: { workspace.name = String($0.prefix(24)); save() }), prompt: "Workspace name")
+                            nameField(Binding(get: { name }, set: { workspaceDrafts[workspace.id] = String($0.prefix(24)) }), prompt: "Workspace name")
+                                .focused($editingWorkspace, equals: workspace.id)
+                                .onSubmit { editingWorkspace = nil }
                             Color.clear.frame(width: 34.6, height: 34.6)
                             if workspace.isDefault {
                                 Color.clear.frame(width: 88, height: 34.6)
@@ -162,13 +169,19 @@ struct MacSettingsView: View {
                                     .accessibilityLabel("Delete workspace \(workspace.name)")
                             }
                         }
+                        if let issue = MacWorkspaceRecords.nameProblem(name, for: workspace.id, in: editableWorkspaces) {
+                            nameWarning(issue)
+                        }
                     }
                     HStack(spacing: 8) {
-                        nameField($newWorkspace, prompt: "New workspace").onSubmit(addWorkspace)
+                        nameField($newWorkspace, prompt: "New workspace")
+                            .onChange(of: newWorkspace) { newWorkspace = String(newWorkspace.prefix(24)) }
+                            .onSubmit(addWorkspace)
                         Color.clear.frame(width: 34.6, height: 34.6)
                         Button(action: addWorkspace) { Text("Add").frame(width: 56) }.buttonStyle(GlassButton(diameter: 34.6))
-                            .disabled(newWorkspace.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(newNameProblem != nil)
                     }
+                    if !newWorkspace.isEmpty, let newNameProblem { nameWarning(newNameProblem) }
                 }
             }
             group("LIVE") {
@@ -206,6 +219,8 @@ struct MacSettingsView: View {
             if let error { Text(error).foregroundStyle(skeu.critical) }
         }
         }
+            .onChange(of: editingWorkspace) { previous, _ in finishRename(previous) }
+            .onDisappear { finishRename(editingWorkspace) }
             .accessibilityHidden(timeRulesFor != nil || panel != nil)
             .background {
                 Button("Close") {
@@ -241,9 +256,24 @@ struct MacSettingsView: View {
             .font(SkeuFont.at(16.4 * textScale)).padding(.horizontal, 16)
             .frame(height: SkeuToggle.height).skeuTrough(Capsule(), height: SkeuToggle.height)
     }
+    private func nameWarning(_ message: String) -> some View {
+        Text(message).font(SkeuFont.at(13 * textScale)).foregroundStyle(skeu.critical)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 16)
+    }
+    private func finishRename(_ id: String?) {
+        guard let id, let draft = workspaceDrafts.removeValue(forKey: id),
+              let workspace = editableWorkspaces.first(where: { $0.id == id }),
+              MacWorkspaceRecords.nameProblem(draft, for: id, in: editableWorkspaces) == nil else { return }
+        let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != workspace.name else { return }
+        let original = workspace.name
+        workspace.name = name
+        do { try context.save(); error = nil }
+        catch { workspace.name = original; self.error = error.localizedDescription }
+    }
     private func addWorkspace() {
         let name = String(newWorkspace.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
-        guard !name.isEmpty, !workspaces.contains(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { return }
+        guard MacWorkspaceRecords.nameProblem(name, in: editableWorkspaces) == nil else { return }
         context.insert(Workspace(id: UUID().uuidString, name: name)); save(); newWorkspace = ""
     }
     private func save() { do { try context.save(); error = nil } catch { self.error = error.localizedDescription } }
@@ -301,7 +331,7 @@ private struct MacTimeRulesPanel: View {
             VStack(alignment: .leading, spacing: SkeuSpace.lg) {
                 Text(settings.name(bucket)).font(SkeuFont.title3)
                 if bucket == .general {
-                    Text("General never moves anything on its own. There is no time rule here to turn off.")
+                    Text("Tasks in this tab stay here until you move them. No time rules apply.")
                         .font(SkeuFont.callout).foregroundStyle(skeu.inkMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -314,7 +344,7 @@ private struct MacTimeRulesPanel: View {
                     }
                     Text(enabled
                          ? "Tasks roll over at midnight, arrive in Today when their day comes, and are marked when they are late."
-                         : "Nothing moves on its own. Tasks stay where you put them, like General.")
+                         : "Tasks stay in this tab until you move them.")
                         .font(SkeuFont.at(16.4 * textScale * 0.92))
                         .foregroundStyle(skeu.inkMuted)
                         .fixedSize(horizontal: false, vertical: true)

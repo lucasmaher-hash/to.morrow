@@ -138,6 +138,10 @@ struct BoardView: View {
                 if workspaceOpen {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { closeWorkspaces() }
+                        .background {
+                            Button("Close workspace list", action: closeWorkspaces)
+                                .keyboardShortcut(.cancelAction).hidden()
+                        }
                         .accessibilityLabel("Close workspace list")
                 }
                 boardHeader
@@ -212,7 +216,7 @@ struct BoardView: View {
         .onChange(of: showFocus) { transfer.reset() }
         .onChange(of: settingsPresented) { if settingsPresented { transfer.reset() } }
         .onDisappear { transfer.reset() }
-        .background(EditingFocusDismissal())
+        .background(EditingFocusDismissal { handle(.archive) })
         .background(WindowControlsVisibility(hidden: settingsPresented))
         .background(skeu.canvas).foregroundStyle(skeu.ink).font(.system(size: 15 * textScale))
         .animation(reduceMotion ? nil : SkeuMotion.present, value: settingsPresented)
@@ -227,8 +231,8 @@ struct BoardView: View {
         }
         .onChange(of: searchVisible) { if searchVisible { searchFocused = true } }
         .task {
-            // Never upload preview examples into a real iCloud account.
-            if cloud.mode != .cloud { seed(); seedWorkspaces() }
+            // A failed cloud open still points at the user's real local store.
+            if cloud.mode == .localPreview { seed(); seedWorkspaces() }
         }
         .onChange(of: allTasks.map { "\($0.id)-\($0.isLiveNote)-\($0.isPinned)-\($0.isCompleted)-\($0.title)" }) { live.reloadFromStore() }
         .onChange(of: workspaces.map(\.id)) {
@@ -241,15 +245,17 @@ struct BoardView: View {
 
     private func handle(_ request: BoardCommandRouter.Request) {
         guard photoPreview.photo == nil, !settingsPresented else { return }
-        dismissRowMenu()
-        closeWorkspaces()
         switch request {
         case .settings: openSettings(archive: false)
         case .archive: openSettings(archive: true)
         case .newTask:
+            dismissRowMenu()
+            closeWorkspaces()
             closeSearch()
             newTaskRequest.toggle()
         case .find:
+            dismissRowMenu()
+            closeWorkspaces()
             searchVisible = true
             searchFocused = true
         }
@@ -404,7 +410,7 @@ struct BoardView: View {
         catch { errorMessage = error.localizedDescription }
     }
     private func seed() {
-        guard !UserDefaults.standard.bool(forKey: "macDraftSeeded") else { return }
+        guard allTasks.isEmpty, !UserDefaults.standard.bool(forKey: "macDraftSeeded") else { return }
         let examples: [(String, Bucket, String)] = [
             ("Refine the to.morrow Mac layout", .today, Workspace.defaultID),
             ("Pick up the film scans", .today, Workspace.defaultID),

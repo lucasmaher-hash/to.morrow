@@ -69,7 +69,11 @@ struct MacTaskMenuOverlay: View {
                 .position(x: frame.midX, y: frame.midY)
                 .transition(.scale(scale: 0.86, anchor: frame.midY > request.row.midY ? .topLeading : .bottomLeading).combined(with: .opacity))
         }.animation(SkeuMotion.layout, value: choosingWorkspace)
-            .onExitCommand { if choosingWorkspace { choosingWorkspace = false } else { close() } }
+            .background {
+                Button("Close task menu") {
+                    if choosingWorkspace { choosingWorkspace = false } else { close() }
+                }.keyboardShortcut(.cancelAction).hidden()
+            }
     }
     private func item(_ title: String, destructive: Bool = false, mark: Bool = false, disclosure: Bool = false, dismiss: Bool = false, action: @escaping () -> Void) -> some View {
         Button { if dismiss { close() }; action() } label: {
