@@ -229,3 +229,19 @@ struct LiveTests {
         #expect(live.note == nil && live.error == nil)
     }
 }
+
+extension LiveTests {
+    @Test func newMenuDraftUsesTheSelectedBoardWithoutMovingExistingTasks() throws {
+        let container = try store()
+        let live = MacLiveController(context: container.mainContext, presentUI: false)
+        live.selectWorkspace(Workspace.workID)
+        #expect(live.commitDraft("Design review", editingNoteID: nil, workspaceID: live.menuWorkspaceID))
+        let task = try #require(live.note)
+        #expect(task.workspaceID == Workspace.workID)
+        live.selectWorkspace(Workspace.defaultID)
+        #expect(live.menuWorkspaceID == nil)
+        #expect(live.commitDraft("Review concepts", editingNoteID: task.id, workspaceID: live.menuWorkspaceID))
+        #expect(task.workspaceID == Workspace.workID)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<TaskItem>()) == 1)
+    }
+}

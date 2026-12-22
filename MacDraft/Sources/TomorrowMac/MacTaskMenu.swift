@@ -91,3 +91,24 @@ struct MacTaskMenuOverlay: View {
         return CGRect(x: max(bounds.minX, min(row.minX, bounds.maxX - width)), y: max(bounds.minY, min(y, bounds.maxY - height)), width: width, height: height)
     }
 }
+
+
+/// Route a secondary click on a resting row to the same menu as a hold.
+/// While editing, leave the native cut/copy/paste menu alone.
+struct TaskMenuClick: NSViewRepresentable {
+    let open: () -> Void
+    func makeNSView(context: Context) -> ClickView { ClickView() }
+    func updateNSView(_ view: ClickView, context: Context) { view.open = open }
+
+    final class ClickView: NSView {
+        var open: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            else { return nil }
+            return super.hitTest(point)
+        }
+        override func rightMouseDown(with event: NSEvent) { open?() }
+        override func mouseDown(with event: NSEvent) { open?() }
+    }
+}

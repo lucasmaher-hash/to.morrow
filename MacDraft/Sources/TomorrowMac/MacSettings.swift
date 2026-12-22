@@ -90,9 +90,11 @@ struct MacSettingsView: View {
     @State private var timeRulesFor: Bucket?
     @State private var error: String?
     private let workspaceID: String
+    private let direct: Bool
     init(initialPage: String? = nil, workspaceID: String = Workspace.defaultID, onClose: @escaping () -> Void) {
         self.onClose = onClose
         self.workspaceID = workspaceID
+        direct = initialPage != nil
         _panel = State(initialValue: initialPage)
     }
     private var archiveTasks: [TaskItem] {
@@ -205,6 +207,13 @@ struct MacSettingsView: View {
         }
         }
             .accessibilityHidden(timeRulesFor != nil || panel != nil)
+            .background {
+                Button("Close") {
+                    if timeRulesFor != nil { timeRulesFor = nil }
+                    else if panel != nil { closeDetail() }
+                    else { onClose() }
+                }.keyboardShortcut(.cancelAction).hidden()
+            }
             .overlay {
                 if let bucket = timeRulesFor {
                     MacTimeRulesPanel(bucket: bucket, tasks: tasks) {
@@ -238,8 +247,11 @@ struct MacSettingsView: View {
         context.insert(Workspace(id: UUID().uuidString, name: name)); save(); newWorkspace = ""
     }
     private func save() { do { try context.save(); error = nil } catch { self.error = error.localizedDescription } }
+    private func closeDetail() {
+        if direct { onClose() } else { panel = nil }
+    }
     private var settingsDetail: some View {
-        MacSheetPage(title: panel ?? "Settings", close: { panel = nil }, showsScrollIndicators: panel == "Archive") {
+        MacSheetPage(title: panel ?? "Settings", close: closeDetail, showsScrollIndicators: panel == "Archive") {
             switch panel {
             case "Archive":
                 MacArchiveContent(tasks: archiveTasks) { task in

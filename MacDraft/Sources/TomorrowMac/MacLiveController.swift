@@ -15,6 +15,11 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     @Published private(set) var completionOpacity: Double = 1
     @Published var error: String?
     @Published private(set) var removed: TaskItem?
+    @Published private(set) var menuWorkspaceID: String?
+    func selectWorkspace(_ id: String) {
+        menuWorkspaceID = id == Workspace.defaultID ? nil : id
+    }
+
     private let context: ModelContext
     private let settings: MacSettings
     private var preferenceObserver: AnyCancellable?
@@ -309,7 +314,7 @@ struct MacLivePanel: View {
     @ObservedObject var live: MacLiveController
     @Environment(\.skeu) private var skeu
     var body: some View {
-        LiveWell(live: live)
+        LiveWell(live: live, workspaceID: live.menuWorkspaceID)
             .padding(22).frame(width: 360)
             .background(skeu.canvas).foregroundStyle(skeu.ink)
     }
@@ -328,6 +333,7 @@ struct LiveWell: View {
     private struct Edit {
         let id: UUID?
         let original: String?
+        let workspaceID: String?
         var text: String
     }
     @State private var edit: Edit?
@@ -336,7 +342,7 @@ struct LiveWell: View {
         Binding(get: { draft }, set: { text in
             // AppKit echoes the original value when a field resigns focus.
             guard text != draft else { return }
-            if edit == nil { edit = Edit(id: live.note?.id, original: live.note?.title, text: text) }
+            if edit == nil { edit = Edit(id: live.note?.id, original: live.note?.title, workspaceID: workspaceID, text: text) }
             else { edit?.text = text }
         })
     }
@@ -364,6 +370,7 @@ struct LiveWell: View {
                             if draft.isEmpty {
                                 Text("What are you doing?")
                                     .font(SkeuFont.at(22 * textScale, weight: .medium))
+                                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                                     .foregroundStyle(skeu.inkFaint)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: .infinity, alignment: .center)
@@ -456,7 +463,7 @@ struct LiveWell: View {
             return false
         }
         let title = edit.text.replacingOccurrences(of: "\n", with: " ")
-        return live.commitDraft(title, editingNoteID: edit.id, workspaceID: workspaceID)
+        return live.commitDraft(title, editingNoteID: edit.id, workspaceID: edit.workspaceID)
     }
 }
 

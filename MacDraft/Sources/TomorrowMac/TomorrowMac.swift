@@ -7,13 +7,14 @@ import Shove95Kit
 struct TomorrowMac: App {
     @NSApplicationDelegateAdaptor(MacCloudAppDelegate.self) private var appDelegate
     @StateObject private var session = MacAppSession()
+    @StateObject private var commands = BoardCommandRouter()
     @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
-        WindowGroup("to.morrow") {
+        WindowGroup("to.morrow", id: "board") {
             Group {
                 if let state = session.state {
                     SkeuHost(settings: state.settings) {
-                        BoardView().modelContainer(state.container).environmentObject(state.live).environmentObject(state.cloud)
+                        BoardView().environmentObject(commands).modelContainer(state.container).environmentObject(state.live).environmentObject(state.cloud)
                             .onChange(of: scenePhase) { _, phase in
                                 if phase == .active { state.cloud.refresh(); state.live.reloadFromStore() }
                             }
@@ -26,7 +27,7 @@ struct TomorrowMac: App {
         .defaultSize(width: 1180, height: 760)
         .windowStyle(.hiddenTitleBar)
         .commands {
-            BoardCommands()
+            BoardCommands(router: commands)
             if let state = session.state {
                 MacZoomCommands(settings: state.settings)
                 MacLiveCommands(live: state.live)
@@ -85,6 +86,8 @@ struct BoardView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \TaskItem.sortOrder) private var allTasks: [TaskItem]
+    @Environment(\.appearsActive) private var appearsActive
+    @EnvironmentObject private var commands: BoardCommandRouter
     @State private var workspace = Workspace.defaultID
     @State private var search = ""
     @State private var archive = false
@@ -194,7 +197,18 @@ struct BoardView: View {
             }
         }
         .onChange(of: transfer.taskID) { if transfer.taskID != nil { dismissRowMenu(); closeWorkspaces() } }
-        .onChange(of: workspace) { transfer.reset() }
+        .onChange(of: workspace) {
+            transfer.reset()
+            if appearsActive { live.selectWorkspace(workspace) }
+        }
+        .onChange(of: appearsActive, initial: true) {
+            guard appearsActive else { return }
+            live.selectWorkspace(workspace)
+            if let pending = commands.pending {
+                commands.pending = nil
+                handle(pending)
+            }
+        }
         .onChange(of: showFocus) { transfer.reset() }
         .onChange(of: settingsPresented) { if settingsPresented { transfer.reset() } }
         .onDisappear { transfer.reset() }
@@ -205,19 +219,13 @@ struct BoardView: View {
         .animation(reduceMotion ? nil : SkeuMotion.layout, value: showFocus)
         .animation(reduceMotion ? nil : SkeuMotion.layout, value: workspace)
         .animation(reduceMotion ? nil : SkeuMotion.layout, value: allTasks.map { "\($0.id)-\($0.sortOrder)-\($0.dueDate?.description ?? "")" })
-        .focusedSceneValue(\.settingsPresented, $settingsPresented)
-        .focusedSceneValue(\.completedTasks, $archive)
-        .focusedSceneValue(\.newTaskRequested, $newTaskRequest)
-        .focusedSceneValue(\.searchRequested, $searchVisible)
+        .onReceive(commands.requests) { request in
+            if appearsActive { handle(request) }
+        }
         .onChange(of: settingsPresented) {
             if settingsPresented { NSApp.keyWindow?.makeFirstResponder(nil) }
         }
-        .onChange(of: archive) { if archive { settingsPresented = true } }
-        .onChange(of: searchVisible) {
-            searchFocused = searchVisible
-            if !searchVisible { search = "" }
-        }
-        .onChange(of: newTaskRequest) { archive = false }
+        .onChange(of: searchVisible) { if searchVisible { searchFocused = true } }
         .task {
             // Never upload preview examples into a real iCloud account.
             if cloud.mode != .cloud { seed(); seedWorkspaces() }
@@ -231,6 +239,32 @@ struct BoardView: View {
         } message: { Text(errorMessage ?? "") }
     }
 
+    private func handle(_ request: BoardCommandRouter.Request) {
+        guard photoPreview.photo == nil, !settingsPresented else { return }
+        dismissRowMenu()
+        closeWorkspaces()
+        switch request {
+        case .settings: openSettings(archive: false)
+        case .archive: openSettings(archive: true)
+        case .newTask:
+            closeSearch()
+            newTaskRequest.toggle()
+        case .find:
+            searchVisible = true
+            searchFocused = true
+        }
+    }
+    private func closeSearch() {
+        searchFocused = false
+        search = ""
+        searchVisible = false
+    }
+    private func openSettings(archive: Bool) {
+        closeWorkspaces()
+        dismissRowMenu()
+        self.archive = archive
+        settingsPresented = true
+    }
     private func dismissSettings() {
         NSApp.keyWindow?.makeFirstResponder(nil)
         withAnimation(reduceMotion ? nil : SkeuMotion.present) { settingsPresented = false; archive = false }
@@ -272,9 +306,7 @@ struct BoardView: View {
         HStack(spacing: 12) {
             MacWorkspacePicker(selection: $workspace, isOpen: $workspaceOpen) { archive = false }
             Button {
-                closeWorkspaces()
-                dismissRowMenu()
-                settingsPresented = true
+                openSettings(archive: false)
             } label: {
                 MacSettingsGear(active: settingsPresented)
             }.buttonStyle(GlassButton(circle: true))
@@ -285,7 +317,11 @@ struct BoardView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(skeu.inkMuted)
                     TextField("Search", text: $search).textFieldStyle(.plain)
                         .focused($searchFocused)
-                        .onExitCommand { search = ""; searchVisible = false }
+                        .onExitCommand(perform: closeSearch)
+                    Button(action: closeSearch) {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(skeu.inkMuted)
+                    }.buttonStyle(.plain).help("Close search")
                 }.padding(.horizontal, 12).frame(width: 160, height: 34.6)
                     .skeuTrough(Capsule(), height: 34.6)
             }
@@ -418,6 +454,7 @@ struct TaskColumn: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
                 Text(settings.name(bucket)).font(SkeuFont.at(16, weight: .medium, role: .chrome))
+                    .lineLimit(1).minimumScaleFactor(0.8).help(settings.name(bucket))
                 Spacer()
             }.frame(height: SkeuTopBar.control).padding(.horizontal, 10)
                 // Retain the heading baseline, but release its blank lower
@@ -461,6 +498,7 @@ struct TaskColumn: View {
                             .onKeyPress(.return) { commitDraft(); return .handled }
                     }.padding(.leading, MacTaskMetrics.checkLeft).padding(.trailing, 0).padding(.vertical, (44 * MacTaskMetrics.scale - SkeuControl.minTouch) / 2)
 
+                    .id("new-task")
                 }.padding(.horizontal, 4).padding(.bottom, 8)
                     .frame(width: max(0, columnGeometry.size.width - 28), alignment: .leading)
                     .background(MacScrollIndicators())
@@ -471,6 +509,11 @@ struct TaskColumn: View {
             .scrollIndicators(.hidden)
             .scrollDisabled(transfer.taskID != nil)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("macBoard")) } action: { transfer.recordBoardViewport($0, in: bucket) }
+            .onChange(of: newTaskRequest) {
+                guard bucket == .today else { return }
+                proxy.scrollTo("new-task", anchor: .bottom)
+                editing = true
+            }
             .onChange(of: transfer.destination) {
                 guard transfer.destination == bucket, let id = transfer.taskID else { return }
                 Task { @MainActor in
@@ -493,7 +536,6 @@ struct TaskColumn: View {
             }
         }.padding(.horizontal, 14).padding(.top, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .onChange(of: newTaskRequest) { if bucket == .today { editing = true } }
         }
     }
 
@@ -620,6 +662,14 @@ struct TaskRow: View {
                 }
             }
             .onDisappear { if !carried { transfer.forgetBoardRow(task.id, section: .init(bucket: bucket)) } }
+            .overlay {
+                if !carried && !editing {
+                    TaskMenuClick {
+                        guard transfer.taskID == nil else { return }
+                        showMenu(rowFrame)
+                    }
+                }
+            }
             .onHover { hover = $0 }
             .accessibilityAction(named: Text("Task actions")) {
                 guard !carried, transfer.taskID == nil else { return }

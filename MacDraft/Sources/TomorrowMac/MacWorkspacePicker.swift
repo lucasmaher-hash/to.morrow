@@ -2,6 +2,7 @@ import SwiftUI
 import Shove95Kit
 import SwiftData
 import AppKit
+import Combine
 
 /// The phone's expanding glass pill. The header keeps its footprint while the
 /// same surface grows downward, so neither the gear nor the lists move.
@@ -61,7 +62,7 @@ struct MacWorkspacePicker: View {
                                 isOpen = false
                             }
                         } label: {
-                            Text(choice.1).font(SkeuFont.at(labelSize, role: .chrome))
+                            Text(choice.1).lineLimit(1).minimumScaleFactor(0.55).help(choice.1).font(SkeuFont.at(labelSize, role: .chrome))
                                 .tracking(-0.02 * labelSize).foregroundStyle(skeu.inkMuted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: height).contentShape(Rectangle())
@@ -101,47 +102,42 @@ private struct WorkspaceChevron: Shape {
     }
 }
 
-private struct SettingsPresentedKey: FocusedValueKey { typealias Value = Binding<Bool> }
-private struct NewTaskKey: FocusedValueKey { typealias Value = Binding<Bool> }
-private struct SearchKey: FocusedValueKey { typealias Value = Binding<Bool> }
-private struct CompletedTasksKey: FocusedValueKey { typealias Value = Binding<Bool> }
-extension FocusedValues {
-    var settingsPresented: Binding<Bool>? {
-        get { self[SettingsPresentedKey.self] }
-        set { self[SettingsPresentedKey.self] = newValue }
-    }
-    var newTaskRequested: Binding<Bool>? {
-        get { self[NewTaskKey.self] }
-        set { self[NewTaskKey.self] = newValue }
-    }
-    var searchRequested: Binding<Bool>? {
-        get { self[SearchKey.self] }
-        set { self[SearchKey.self] = newValue }
-    }
-    var completedTasks: Binding<Bool>? {
-        get { self[CompletedTasksKey.self] }
-        set { self[CompletedTasksKey.self] = newValue }
-    }
+/// Route commands to the active board, including when its AppKit field
+/// editor or initial focus view is first responder instead of a SwiftUI view.
+@MainActor final class BoardCommandRouter: ObservableObject {
+    enum Request { case newTask, find, settings, archive }
+    let requests = PassthroughSubject<Request, Never>()
+    var pending: Request?
 }
+
 struct BoardCommands: Commands {
-    @FocusedBinding(\.settingsPresented) private var settings: Bool?
-    @FocusedBinding(\.newTaskRequested) private var newTask: Bool?
-    @FocusedBinding(\.searchRequested) private var search: Bool?
-    @FocusedBinding(\.completedTasks) private var completed: Bool?
+    let router: BoardCommandRouter
+    @Environment(\.openWindow) private var openWindow
+
+    private func send(_ request: BoardCommandRouter.Request) {
+        if NSApp.mainWindow == nil {
+            router.pending = request
+            openWindow(id: "board")
+        } else {
+            router.requests.send(request)
+        }
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { settings = true }.keyboardShortcut(",").disabled(settings == nil)
+            Button("Settings…") { send(.settings) }.keyboardShortcut(",")
         }
-        CommandGroup(after: .newItem) {
-            Button("New Task") { newTask?.toggle() }.keyboardShortcut("n").disabled(newTask == nil)
+        CommandGroup(replacing: .newItem) {
+            Button("New Task") { send(.newTask) }.keyboardShortcut("n")
+            Button("New Window") { openWindow(id: "board") }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
         }
         CommandGroup(after: .textEditing) {
-            Button("Find Tasks") { search = true }.keyboardShortcut("f").disabled(search == nil)
+            Button("Find Tasks") { send(.find) }.keyboardShortcut("f")
         }
         CommandGroup(after: .sidebar) {
-            Toggle("Show Completed Tasks", isOn: Binding(get: { completed ?? false }, set: { completed = $0 }))
+            Button("Show Completed Tasks") { send(.archive) }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(completed == nil)
         }
     }
 }
