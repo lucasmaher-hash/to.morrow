@@ -3,6 +3,7 @@ import SwiftUI
 import SwiftData
 import Shove95Kit
 import Combine
+import CoreData
 
 /// One Live note shared by every Mac window and its persistent menu-bar control.
 /// Uses the iOS model flags, but never starts an iPhone ActivityKit activity.
@@ -17,18 +18,35 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     private let context: ModelContext
     private let settings: MacSettings
     private var preferenceObserver: AnyCancellable?
+    private var storeObserver: AnyCancellable?
     private var item: NSStatusItem!
+    private var renderedFace: String?
     private let popover = NSPopover()
     private var completion: Task<Void, Never>?
     private var localDismissMonitor: Any?
     private var globalDismissMonitor: Any?
     private var activationObserver: AnyCancellable?
+    private var anchorObserver: AnyCancellable?
 
     init(context: ModelContext, presentUI: Bool = true, settings: MacSettings? = nil) {
         self.context = context
         self.settings = settings ?? MacSettings()
         super.init()
-        note = (try? context.fetch(FetchDescriptor<TaskItem>(predicate: #Predicate { $0.isLiveNote && !$0.isCompleted })))?.first
+        reloadFromStore()
+        // The last board window can be closed while Live stays in the menu bar.
+        // Observe saves and completed imports independently of the board's @Query.
+        let center = NotificationCenter.default
+        storeObserver = center.publisher(for: ModelContext.didSave, object: context)
+            .merge(with: center.publisher(for: .NSPersistentStoreRemoteChange),
+                   center.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification))
+            .receive(on: RunLoop.main)
+            .filter { notification in
+                guard notification.name == NSPersistentCloudKitContainer.eventChangedNotification else { return true }
+                let event = notification.userInfo?[NSPersistentCloudKitContainer.eventNotificationUserInfoKey]
+                    as? NSPersistentCloudKitContainer.Event
+                return event?.type == .import && event?.succeeded == true
+            }
+            .sink { [weak self] _ in self?.reloadFromStore() }
         guard presentUI else { return }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self
@@ -36,7 +54,6 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         // Own dismissal so a status-button click cannot auto-close on mouse
         // down and reopen again when the button action arrives.
         item.button?.sendAction(on: .leftMouseDown)
-        item.button?.image?.isTemplate = true
         popover.behavior = .applicationDefined
         popover.animates = true
         popover.delegate = self
@@ -50,10 +67,19 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     /// Remote changes can replace/complete Live while this process stays open.
     func reloadFromStore() {
         guard !completing else { return }
-        note = (try? context.fetch(FetchDescriptor<TaskItem>(
+        do {
+            let current = try currentNote()
+            if note !== current { note = current }
+            refreshLabel()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func currentNote() throws -> TaskItem? {
+        var request = FetchDescriptor<TaskItem>(
             predicate: #Predicate { $0.isLiveNote && !$0.isCompleted },
-            sortBy: [SortDescriptor(\TaskItem.createdAt, order: .reverse)])))?.first
-        refreshLabel()
+            sortBy: [SortDescriptor(\TaskItem.createdAt, order: .reverse)])
+        request.fetchLimit = 1
+        return try context.fetch(request).first
     }
 
     @objc private func toggle() {
@@ -65,13 +91,26 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         guard let button = item?.button else { return }
         guard !popover.isShown else { return }
         NSApp.activate()
+        guard let statusWindow = button.window else { return }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        guard popover.isShown, let window = popover.contentViewController?.view.window else { return }
+        window.makeKey()
+        // Opening the menu is a read. Only a deliberate click starts editing.
+        window.makeFirstResponder(nil)
         button.highlight(true)
+        // AppKit resizes the item at its OLD origin, then moves it left or
+        // right. Anchor after the move so the arrow still meets the icon.
+        anchorObserver = NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: statusWindow)
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak button] _ in
+                guard let self, self.popover.isShown, let button else { return }
+                self.popover.positioningRect = button.bounds
+            }
         installDismissal()
     }
 
     func popoverWillClose(_ notification: Notification) {
+        anchorObserver = nil
         popover.contentViewController?.view.window?.makeFirstResponder(nil)
         NotificationCenter.default.post(name: .livePopoverWillClose, object: self)
         item?.button?.highlight(false)
@@ -101,7 +140,7 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     }
 
     func activate(_ task: TaskItem, revealPopover: Bool = false) {
-        guard !completing, !task.isCompleted else { return }
+        guard !completing, !task.isCompleted, !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         do {
             let arriving = task.bucket(now: .now, calendar: .current) != .today
             let all = try context.fetch(FetchDescriptor<TaskItem>())
@@ -140,7 +179,9 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     @discardableResult
     func commitDraft(_ raw: String, editingNoteID: UUID?, workspaceID: String? = nil) -> Bool {
         guard !completing else { return false }
-        if let editingNoteID, note?.id != editingNoteID { return false }
+        // nil means the editor started empty. It is not a wildcard.
+        reloadFromStore()
+        guard editingNoteID == note?.id else { return false }
         let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.isEmpty {
             guard let task = note else { return true }
@@ -185,20 +226,45 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         catch { self.error = error.localizedDescription }
     }
 
+    /// Keep a predictable footprint on crowded menu bars. Measure glyphs
+    /// instead of cutting through a word at a fixed character count.
+    static func compactTitle(_ raw: String, font: NSFont, limit: CGFloat = 142) -> String {
+        let title = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        func width(_ value: String) -> CGFloat { (value as NSString).size(withAttributes: [.font: font]).width }
+        guard width(title) > limit else { return title }
+        var result = ""
+        for character in title {
+            if width(result + String(character) + "…") > limit { break }
+            result.append(character)
+        }
+        if let space = result.lastIndex(of: " "), width(String(result[..<space])) > limit * 0.65 {
+            result = String(result[..<space])
+        }
+        return result.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
     private func refreshLabel() {
         guard let button = item?.button else { return }
-        let glyph = MacLiveGlyph(tint: .black).environmentObject(settings)
-            .frame(width: MacLiveGlyph.diameter, height: MacLiveGlyph.diameter)
-        let renderer = ImageRenderer(content: glyph)
-        renderer.scale = 2
-        if let image = renderer.cgImage {
-            button.image = NSImage(cgImage: image, size: NSSize(width: MacLiveGlyph.diameter, height: MacLiveGlyph.diameter))
+        if renderedFace != settings.face {
+            let glyph = MacLiveGlyph(tint: .black).environmentObject(settings)
+                .frame(width: MacLiveGlyph.diameter, height: MacLiveGlyph.diameter)
+            let renderer = ImageRenderer(content: glyph)
+            renderer.scale = 2
+            if let image = renderer.cgImage {
+                let icon = NSImage(cgImage: image, size: NSSize(width: MacLiveGlyph.diameter, height: MacLiveGlyph.diameter))
+                icon.isTemplate = true
+                button.image = icon
+                renderedFace = settings.face
+            }
         }
-        button.image?.isTemplate = true
-        button.imagePosition = .imageLeading
-        button.title = note?.isPinned == true && settings.menuTitle ? "  " + String((note?.title ?? "").prefix(26)) : ""
-        button.toolTip = note?.isPinned == true ? note?.title : "to.morrow — open Live"
-        button.setAccessibilityLabel(note?.isPinned == true ? "to.morrow Live: \(note?.title ?? "")" : "to.morrow Live")
+        let pinned = note?.isPinned == true ? note?.title : nil
+        let label = settings.menuTitle ? pinned.map { Self.compactTitle($0, font: button.font ?? .menuBarFont(ofSize: 0)) } ?? "" : ""
+        let title = label.isEmpty ? "" : "  " + label
+        let position: NSControl.ImagePosition = label.isEmpty ? .imageOnly : .imageLeading
+        if button.title != title { button.title = title }
+        if button.imagePosition != position { button.imagePosition = position }
+        button.toolTip = pinned ?? "to.morrow — open Live"
+        button.setAccessibilityLabel(pinned.map { "to.morrow Live: \($0)" } ?? "to.morrow Live")
     }
 
     @discardableResult
@@ -208,6 +274,12 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         completing = true; stroke = 0; completionOpacity = 1; error = nil
         completion = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                self.completing = false
+                self.stroke = 0
+                self.completionOpacity = 1
+                self.reloadFromStore()
+            }
             do {
                 try await Task.sleep(for: .milliseconds(reduce ? 0 : 70))
                 withAnimation(reduce ? nil : .linear(duration: 0.65)) { self.stroke = 1 }
@@ -216,22 +288,17 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
                 try await Task.sleep(for: .seconds(1))
                 withAnimation(reduce ? nil : .easeOut(duration: 0.30)) { self.completionOpacity = 0 }
                 try await Task.sleep(for: .milliseconds(reduce ? 0 : 300))
-                guard self.note?.id == task.id else {
-                    self.completing = false; self.stroke = 0; self.completionOpacity = 1; return
-                }
+                // Today, another window or a sync can change focus during the strike.
+                guard try self.currentNote() === task else { return }
                 task.isCompleted = true; task.completedAt = .now; task.isPinned = false
                 task.isLiveNote = false; task.overduePlaced = false
                 task.dueDate = DateEngine.targetDate(for: .today, now: .now, calendar: .current)
                 do { try self.context.save() }
-                catch {
-                    self.context.rollback(); self.error = error.localizedDescription
-                    self.completing = false; self.stroke = 0; self.completionOpacity = 1; return
-                }
+                catch { self.context.rollback(); throw error }
                 self.popover.performClose(nil)
-                self.note = nil; self.refreshLabel()
-                self.completing = false; self.stroke = 0; self.completionOpacity = 1
-                self.reloadFromStore()
-            } catch { self.completing = false; self.stroke = 0; self.completionOpacity = 1 }
+            } catch is CancellationError {
+                return
+            } catch { self.error = error.localizedDescription }
         }
         return completion
     }
@@ -256,8 +323,23 @@ struct LiveWell: View {
     @Environment(\.skeuTextScale) private var textScale
     var workspaceID: String? = nil
     var transfer: MacTaskTransferCoordinator? = nil
-    @State private var draft = ""
-    @State private var editingNoteID: UUID?
+    // A viewing panel follows the model directly, even if AppKit gives the
+    // field focus. Only a user write creates a draft with a specific owner.
+    private struct Edit {
+        let id: UUID?
+        let original: String?
+        var text: String
+    }
+    @State private var edit: Edit?
+    private var draft: String { edit?.text ?? live.note?.title ?? "" }
+    private var editor: Binding<String> {
+        Binding(get: { draft }, set: { text in
+            // AppKit echoes the original value when a field resigns focus.
+            guard text != draft else { return }
+            if edit == nil { edit = Edit(id: live.note?.id, original: live.note?.title, text: text) }
+            else { edit?.text = text }
+        })
+    }
     @FocusState private var focused: Bool
     @State private var ownerWindow: NSWindow?
     var body: some View {
@@ -270,7 +352,7 @@ struct LiveWell: View {
                     // Keep the editor mounted even before it receives focus.
                     // Gating its existence on its own FocusState loses the
                     // first click before AppKit can create a field editor.
-                    TextField("", text: $draft, axis: .vertical)
+                    TextField("", text: editor, axis: .vertical)
                         .accessibilityLabel("Live task")
                         .accessibilityHint("What are you doing?")
                         .multilineTextAlignment(.center)
@@ -289,9 +371,7 @@ struct LiveWell: View {
                             }
                         }
                         .focused($focused).onSubmit { commit(); focused = false }
-                        .onChange(of: draft) { _, value in
-                            if value.contains("\n") { draft = value.replacingOccurrences(of: "\n", with: " "); commit(); focused = false }
-                        }
+                        .onKeyPress(.return) { commit(); focused = false; return .handled }
 
                 }
             }
@@ -328,7 +408,7 @@ struct LiveWell: View {
                 }.buttonStyle(MacSkeuTapStyle())
                     .accessibilityLabel(onAir ? "Showing in the menu bar" : "Show task in menu bar")
                 Button {
-                    live.completeDraft(draft, editingNoteID: editingNoteID, workspaceID: workspaceID)
+                    if commit() { live.complete() }
                     focused = false
                 } label: {
                     SkeuChromeGlyph(kind: .check, face: SkeuFont.face, size: 15.4, tint: skeu.ink)
@@ -344,32 +424,39 @@ struct LiveWell: View {
         }
         .background(LiveWindowReader { ownerWindow = $0 })
         .onChange(of: focused) { _, isFocused in
-            if isFocused { editingNoteID = live.note?.id } else { commit() }
+            if !isFocused { commit() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .livePopoverWillClose)) { _ in
-            if focused { commit(); focused = false }
+        .onReceive(NotificationCenter.default.publisher(for: .livePopoverWillClose, object: live)) { _ in
+            guard transfer == nil else { return }
+            commit()
+            focused = false
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             guard let window = notification.object as? NSWindow, window === ownerWindow else { return }
             if focused { commit(); focused = false }
         }
-        .onDisappear { if focused { commit(); focused = false } }
-        .onAppear { draft = live.note?.title ?? "" }
-        .onChange(of: live.note?.id) { if !focused { draft = live.note?.title ?? "" } }
-        .onChange(of: live.note?.title) { _, title in if !focused { draft = title ?? "" } }
+        .onDisappear { commit(); focused = false }
     }
     private var onAir: Bool { live.note?.isPinned == true }
     private var hasText: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func toggleLive() {
         guard !live.completing else { return }
-        if live.note != nil { live.setVisible(!onAir) }
-        else if hasText { commit(); focused = false }
-        else { focused = true }
+        guard live.note != nil || hasText else { focused = true; return }
+        let wasOnAir = onAir
+        let existing = live.note != nil
+        if commit(), existing { live.setVisible(!wasOnAir) }
+        focused = false
     }
-    private func commit() {
-        if !live.commitDraft(draft, editingNoteID: editingNoteID, workspaceID: workspaceID) {
-            draft = live.note?.title ?? ""
+    @discardableResult
+    private func commit() -> Bool {
+        guard let edit else { return true }
+        self.edit = nil
+        guard edit.id == live.note?.id, edit.original == live.note?.title else {
+            live.error = "Live changed elsewhere. The newer task was kept."
+            return false
         }
+        let title = edit.text.replacingOccurrences(of: "\n", with: " ")
+        return live.commitDraft(title, editingNoteID: edit.id, workspaceID: workspaceID)
     }
 }
 

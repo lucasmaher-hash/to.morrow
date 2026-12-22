@@ -1,3 +1,5 @@
+import CoreData
+import AppKit
 import Testing
 import SwiftData
 import Foundation
@@ -141,4 +143,89 @@ struct LiveTests {
         #expect(try context.fetchCount(FetchDescriptor<TaskItem>()) == 1)
     }
 
+    @Test func untouchedEmptyEditorCannotDeleteOrRenameAnArrivingTask() throws {
+        let container = try store(), context = container.mainContext
+        let live = MacLiveController(context: context, presentUI: false)
+        live.write("Incoming")
+        let task = try #require(live.note)
+        #expect(!live.commitDraft("Old draft", editingNoteID: nil))
+        #expect(task.title == "Incoming")
+        #expect(!live.commitDraft("", editingNoteID: nil))
+        #expect(live.note?.id == task.id)
+        #expect(try context.fetchCount(FetchDescriptor<TaskItem>()) == 1)
+    }
+
+    @Test func taskMovedDuringCompletionStaysInTomorrow() async throws {
+        let container = try store(), context = container.mainContext
+        let settings = MacSettings(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let live = MacLiveController(context: context, presentUI: false, settings: settings)
+        live.write("Send file")
+        let task = try #require(live.note)
+        let completion = try #require(live.complete())
+        MacTaskActions.placeOnBoard(task, in: .tomorrow, before: nil, tasks: [task], settings: settings)
+        try context.save()
+        live.reloadFromStore()
+        await completion.value
+        #expect(!task.isCompleted && task.completedAt == nil)
+        #expect(settings.bucket(for: task) == .tomorrow)
+        #expect(!live.completing && live.note == nil)
+    }
+
+    @Test func popupCannotFinishAnAlreadyReplacedTask() async throws {
+        let container = try store(), context = container.mainContext
+        let live = MacLiveController(context: context, presentUI: false)
+        live.write("First")
+        let first = try #require(live.note)
+        let completion = try #require(live.complete())
+        first.isLiveNote = false
+        first.isPinned = false
+        let other = TaskItem()
+        other.title = "Replacement"
+        other.isLiveNote = true
+        other.isPinned = true
+        context.insert(other)
+        try context.save()
+        await completion.value
+        #expect(!first.isCompleted)
+        #expect(live.note?.id == other.id && !live.completing)
+    }
+    @Test func savedChangesReachLiveWithoutAnyBoardWindow() async throws {
+        let container = try store(), context = container.mainContext
+        let live = MacLiveController(context: context, presentUI: false)
+        let task = TaskItem()
+        task.title = "Arrived while closed"
+        task.isLiveNote = true
+        task.isPinned = true
+        context.insert(task)
+        try context.save()
+        for _ in 0..<20 where live.note == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(live.note?.id == task.id)
+        _ = MacTaskActions.toggleCompleted(task)
+        try context.save()
+        for _ in 0..<20 where live.note != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(live.note == nil)
+    }
+    @Test func statusTextIsSingleLineAndFitsTheMenuBar() {
+        let font = NSFont.menuBarFont(ofSize: 0)
+        #expect(MacLiveController.compactTitle("  Send\n  the file ", font: font) == "Send the file")
+        for raw in [String(repeating: "W", count: 32), String(repeating: "👩🏽‍💻", count: 24), "Send the final proposal to the team before Friday"] {
+            let text = MacLiveController.compactTitle(raw, font: font)
+            #expect(text.hasSuffix("…"))
+            #expect((text as NSString).size(withAttributes: [.font: font]).width <= 142)
+        }
+    }
+    @Test func backgroundImportDeliveryIsSafeWithAnOpenLiveController() async throws {
+        let container = try store()
+        let live = MacLiveController(context: container.mainContext, presentUI: false)
+        await Task.detached {
+            NotificationCenter.default.post(name: NSPersistentCloudKitContainer.eventChangedNotification, object: nil)
+            NotificationCenter.default.post(name: .NSPersistentStoreRemoteChange, object: nil)
+        }.value
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(live.note == nil && live.error == nil)
+    }
 }
