@@ -168,6 +168,10 @@ struct SkeuPulse: ViewModifier {
             .scaleEffect(small ? 0.88 : 1.08)
             .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true),
                        value: up)
+            // A repeating animation outlives the change that ends it: SwiftUI
+            // adds the new animation on top. A new identity drops it for good.
+            .id(active)
+            .transition(.identity)
             .onChange(of: active, initial: true) { up = active }
     }
 }
