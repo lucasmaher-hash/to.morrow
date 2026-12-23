@@ -383,5 +383,7 @@ deleted or replaced.
 - [x] **verified — tests:** 44 iOS and 60 shared tests, pulse measured in the
   simulator before and after the fix.
 - [x] **prepared — release note:** in `store/metadata.md`.
-- [ ] **Lucas — upload, TestFlight on a real iPhone, submit for review.** Nothing
-  has been uploaded and no 1.4.1 version exists in App Store Connect yet.
+- [x] **sent — upload:** Lucas asked for the App Store upload; Xcode reported
+  "Upload succeeded" and "Uploaded package is processing" on 23 December, 13:25.
+- [ ] **App Store Connect:** create version 1.4.1, paste the release note, select
+  build 10 and submit for review. Needs Lucas' Apple sign-in first.
