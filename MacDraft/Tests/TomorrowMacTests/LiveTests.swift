@@ -218,6 +218,20 @@ struct LiveTests {
             #expect((text as NSString).size(withAttributes: [.font: font]).width <= 142)
         }
     }
+    @Test func titleShrinksBeforeTheMenuBarHidesTheIcon() throws {
+        // Measured beside a notch at 718: an item reaching left of 766 vanished.
+        let font = NSFont.menuBarFont(ofSize: 0)
+        for maxX in stride(from: CGFloat(860), through: 1100, by: 20) {
+            let limit = try #require(MacLiveController.titleLimit(itemMaxX: maxX, leftEdge: 718))
+            let label = MacLiveController.compactTitle("Send the final proposal to Munich", font: font, limit: limit)
+            let width = (label as NSString).size(withAttributes: [.font: font]).width
+            #expect(maxX - width - 50 >= 766)
+        }
+        #expect(MacLiveController.titleLimit(itemMaxX: 840, leftEdge: 718) == nil)
+        #expect(MacLiveController.titleLimit(itemMaxX: 1100, leftEdge: 718) == 142)
+        #expect(MacLiveController.titleLimit(itemMaxX: 840, leftEdge: nil) == 142)
+    }
+
     @Test func backgroundImportDeliveryIsSafeWithAnOpenLiveController() async throws {
         let container = try store()
         let live = MacLiveController(context: container.mainContext, presentUI: false)

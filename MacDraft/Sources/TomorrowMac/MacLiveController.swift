@@ -32,6 +32,13 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     private var globalDismissMonitor: Any?
     private var activationObserver: AnyCancellable?
     private var anchorObserver: AnyCancellable?
+    private var roomObserver: AnyCancellable?
+    private var titleLimit: CGFloat?
+    private var resizeObserver: AnyCancellable?
+    private var placed = true
+    private var closing = false
+    private var reopen = false
+    private var dismissedOutside: TimeInterval = 0
 
     init(context: ModelContext, presentUI: Bool = true, settings: MacSettings? = nil) {
         self.context = context
@@ -66,7 +73,17 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         preferenceObserver = self.settings.$menuTitle.combineLatest(self.settings.$face).receive(on: RunLoop.main).sink { [weak self] _ in
             Task { @MainActor in self?.refreshLabel() }
         }
-        refreshLabel()
+        // Neighbours, displays and the first placement all change the free room.
+        // AppKit resizes the item at its old origin and moves it later, so the
+        // right edge is only real again once that move has arrived.
+        resizeObserver = center.publisher(for: NSWindow.didResizeNotification, object: item.button?.window)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.placed = false } }
+        roomObserver = center.publisher(for: NSWindow.didMoveNotification, object: item.button?.window)
+            .handleEvents(receiveOutput: { [weak self] _ in MainActor.assumeIsolated { self?.placed = true } })
+            .merge(with: center.publisher(for: NSApplication.didChangeScreenParametersNotification))
+            .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.measureRoom() }
+        measureRoom()
     }
 
     /// Remote changes can replace/complete Live while this process stays open.
@@ -88,12 +105,17 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     }
 
     @objc private func toggle() {
-        if popover.isShown { popover.performClose(nil) } else { show() }
+        // On another display the same click can still arrive twice, see below.
+        if closing, ProcessInfo.processInfo.systemUptime - dismissedOutside < 0.2 { return }
+        if popover.isShown && !closing { popover.performClose(nil) } else { show() }
     }
 
     func show() {
         reloadFromStore()
         guard let button = item?.button else { return }
+        // A popover still counts as shown for over half a second while it
+        // fades. Keep a click made in that time instead of dropping it.
+        if closing { reopen = true; return }
         guard !popover.isShown else { return }
         NSApp.activate()
         guard let statusWindow = button.window else { return }
@@ -114,7 +136,15 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         installDismissal()
     }
 
+    func popoverDidClose(_ notification: Notification) {
+        closing = false
+        guard reopen else { return }
+        reopen = false
+        show()
+    }
+
     func popoverWillClose(_ notification: Notification) {
+        closing = true
         anchorObserver = nil
         popover.contentViewController?.view.window?.makeFirstResponder(nil)
         NotificationCenter.default.post(name: .livePopoverWillClose, object: self)
@@ -137,8 +167,15 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
             if event.window !== self.popover.contentViewController?.view.window { self.popover.performClose(nil) }
             return event
         }
+        // macOS 27 hosts the menu bar in another process, so a click on our own
+        // item arrives here first and as the button action about 40 ms later.
         globalDismissMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.popover.performClose(nil) }
+            MainActor.assumeIsolated {
+                guard let self, self.popover.isShown, !self.closing else { return }
+                if self.item?.button?.window?.frame.contains(NSEvent.mouseLocation) == true { return }
+                self.dismissedOutside = ProcessInfo.processInfo.systemUptime
+                self.popover.performClose(nil)
+            }
         }
         activationObserver = NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.popover.performClose(nil) } }
@@ -231,6 +268,18 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         catch { self.error = error.localizedDescription }
     }
 
+    /// macOS drops the WHOLE item, icon included, into the « overflow when it
+    /// would reach the camera housing. Neither isVisible nor occlusionState
+    /// reports that, so shorten the title before it can happen. The item grows
+    /// leftwards from a fixed right edge. nil leaves room for the icon only.
+    static func titleLimit(itemMaxX: CGFloat, leftEdge: CGFloat?) -> CGFloat? {
+        let widest: CGFloat = 142
+        guard let leftEdge else { return widest }
+        // Measured on macOS 27: 48 pt stay clear for «; icon and insets take 50.
+        let room = itemMaxX - leftEdge - 48 - 50
+        return room < 36 ? nil : min(widest, room)
+    }
+
     /// Keep a predictable footprint on crowded menu bars. Measure glyphs
     /// instead of cutting through a word at a fixed character count.
     static func compactTitle(_ raw: String, font: NSFont, limit: CGFloat = 142) -> String {
@@ -248,6 +297,13 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         return result.trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    private func measureRoom() {
+        if placed, let window = item?.button?.window, let screen = window.screen {
+            titleLimit = Self.titleLimit(itemMaxX: window.frame.maxX, leftEdge: screen.auxiliaryTopRightArea?.minX)
+        }
+        refreshLabel()
+    }
+
     private func refreshLabel() {
         guard let button = item?.button else { return }
         if renderedFace != settings.face {
@@ -263,7 +319,10 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
             }
         }
         let pinned = note?.isPinned == true ? note?.title : nil
-        let label = settings.menuTitle ? pinned.map { Self.compactTitle($0, font: button.font ?? .menuBarFont(ofSize: 0)) } ?? "" : ""
+        var label = ""
+        if settings.menuTitle, let pinned, let titleLimit {
+            label = Self.compactTitle(pinned, font: button.font ?? .menuBarFont(ofSize: 0), limit: titleLimit)
+        }
         let title = label.isEmpty ? "" : "  " + label
         let position: NSControl.ImagePosition = label.isEmpty ? .imageOnly : .imageLeading
         if button.title != title { button.title = title }
