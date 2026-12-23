@@ -5,7 +5,7 @@ import AppKit
 import Combine
 
 /// The phone's expanding glass pill. The header keeps its footprint while the
-/// same surface grows downward, so neither the gear nor the lists move.
+/// same surface grows downward, so neither the header buttons nor the lists move.
 struct MacWorkspacePicker: View {
     @EnvironmentObject private var settings: MacSettings
     @Binding var selection: String

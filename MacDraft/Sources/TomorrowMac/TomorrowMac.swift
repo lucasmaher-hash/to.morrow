@@ -116,11 +116,6 @@ struct BoardView: View {
             ZStack(alignment: .topLeading) {
                 boardDividers(size: geometry.size)
                 HStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Color.clear.frame(height: SkeuTopBar.control)
-
-                        taskColumns
-                    }.padding(.top, 6).padding(.bottom, 4)
                     if showFocus {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: SkeuTopBar.control)
@@ -132,8 +127,13 @@ struct BoardView: View {
                             LiveWell(live: live, workspaceID: workspace == Workspace.defaultID ? nil : workspace, transfer: transfer).padding(.top, 18)
                             Spacer(minLength: 0)
                         }.padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 8.8).frame(width: 320)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                            .transition(.move(edge: .leading).combined(with: .opacity))
                     }
+                    VStack(alignment: .leading, spacing: 12) {
+                        Color.clear.frame(height: SkeuTopBar.control)
+
+                        taskColumns
+                    }.padding(.top, 6).padding(.bottom, 4)
                 }.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                 if workspaceOpen {
                     Color.clear.contentShape(Rectangle())
@@ -144,6 +144,7 @@ struct BoardView: View {
                         }
                         .accessibilityLabel("Close workspace list")
                 }
+                // Above the lists and the panel, so opening Live never moves it.
                 boardHeader
                     .frame(width: geometry.size.width)
                     .padding(.top, 6)
@@ -279,14 +280,14 @@ struct BoardView: View {
         withAnimation(reduceMotion ? nil : SkeuMotion.layout) { rowMenu = nil }
     }
     private func boardDividers(size: CGSize) -> some View {
-        let mainWidth = size.width - (showFocus ? 320 : 0)
+        let start: CGFloat = showFocus ? 320 : 0
         return ZStack(alignment: .topLeading) {
             ForEach(1...2, id: \.self) { index in
                 Rectangle().fill(skeu.seam.opacity(0.25)).frame(width: 1, height: size.height)
-                    .offset(x: mainWidth * CGFloat(index) / 3)
+                    .offset(x: start + (size.width - start) * CGFloat(index) / 3)
             }
             if showFocus {
-                Rectangle().fill(skeu.seam.opacity(0.25)).frame(width: 1, height: size.height).offset(x: mainWidth)
+                Rectangle().fill(skeu.seam.opacity(0.25)).frame(width: 1, height: size.height).offset(x: start)
             }
         }.allowsHitTesting(false)
     }
@@ -310,13 +311,8 @@ struct BoardView: View {
     }
     private var boardHeader: some View {
         HStack(spacing: 12) {
+            liveButton
             MacWorkspacePicker(selection: $workspace, isOpen: $workspaceOpen) { archive = false }
-            Button {
-                openSettings(archive: false)
-            } label: {
-                MacSettingsGear(active: settingsPresented)
-            }.buttonStyle(GlassButton(circle: true))
-                .help("Settings").accessibilityLabel("Settings")
             Spacer(minLength: 0)
             if searchVisible {
                 HStack(spacing: 8) {
@@ -331,10 +327,15 @@ struct BoardView: View {
                 }.padding(.horizontal, 12).frame(width: 160, height: 34.6)
                     .skeuTrough(Capsule(), height: 34.6)
             }
-            boardActions
+            Button {
+                openSettings(archive: false)
+            } label: {
+                MacSettingsGear(active: settingsPresented)
+            }.buttonStyle(GlassButton(circle: true))
+                .help("Settings").accessibilityLabel("Settings")
         }.padding(.horizontal, 22).frame(height: SkeuTopBar.control)
     }
-    private var boardActions: some View {
+    private var liveButton: some View {
         Button { closeWorkspaces(); showFocus.toggle() } label: {
             MacLiveGlyph(tint: skeu.ink)
                 .frame(width: MacLiveGlyph.diameter, height: MacLiveGlyph.diameter)
