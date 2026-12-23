@@ -121,11 +121,18 @@ struct BoardCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     private func send(_ request: BoardCommandRouter.Request) {
-        if NSApp.mainWindow == nil {
-            router.pending = request
-            openWindow(id: "board")
-        } else {
+        guard NSApp.mainWindow == nil else {
             router.requests.send(request)
+            return
+        }
+        router.pending = request
+        // Bring an open board back, from the Dock too, instead of opening a
+        // second one. A minimised window reports that it can't become main.
+        if let board = NSApp.windows.first(where: { $0.isMiniaturized || ($0.isVisible && $0.canBecomeMain) }) {
+            board.deminiaturize(nil)
+            board.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "board")
         }
     }
 
