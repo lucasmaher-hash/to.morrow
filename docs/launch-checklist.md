@@ -373,3 +373,15 @@ deleted or replaced.
 - [Apple: review guidelines, including completeness and Mac sandboxing](https://developer.apple.com/app-store/review/guidelines/)
 - [Apple: required-reason APIs](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 - [Apple: SDK submission requirements](https://developer.apple.com/app-store/submitting/)
+
+## iOS 1.4.1 (10) — 23 December 2026
+
+- [x] **verified — source and archive:** the only iPhone change since 1.4 (9) is
+  the Live pulse fix. The Release archive `tomorrow-1.4.1-10` is in Xcode's
+  Organizer; app and widget both read 1.4.1 (10), signatures are valid, the
+  entitlements match 1.4 (9) and both dSYMs match their binaries.
+- [x] **verified — tests:** 44 iOS and 60 shared tests, pulse measured in the
+  simulator before and after the fix.
+- [x] **prepared — release note:** in `store/metadata.md`.
+- [ ] **Lucas — upload, TestFlight on a real iPhone, submit for review.** Nothing
+  has been uploaded and no 1.4.1 version exists in App Store Connect yet.
