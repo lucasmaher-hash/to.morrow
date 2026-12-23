@@ -148,6 +148,12 @@ separately-sized ones.
 
 ---
 
+## Version 1.4.1 — What's New  *(4000 max)*  — draft 2026-12-23
+
+```
+- The Live icon no longer keeps pulsing after you complete a task.
+```
+
 ## Version 1.4 — What's New  *(4000 max)*  — draft 2026-11-24
 
 ```
