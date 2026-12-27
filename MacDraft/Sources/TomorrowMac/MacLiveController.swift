@@ -5,6 +5,35 @@ import Shove95Kit
 import Combine
 import CoreData
 
+/// macOS can answer a longer title by moving the whole item to a tighter spot,
+/// where it measures short, moves back and measures long again. Shrinking is
+/// always honoured; a growth that gets taken back is not retried for a while.
+struct TitleRoom {
+    private(set) var value: CGFloat?
+    /// Set while a longer title is waiting for its hold to run out.
+    private(set) var retryAt: TimeInterval?
+    private var grownAt: TimeInterval?
+    private var holdUntil: TimeInterval = 0
+    private var hold: TimeInterval = 0
+
+    mutating func offer(_ next: CGFloat?, at now: TimeInterval) {
+        retryAt = nil
+        let old = value ?? 0, new = next ?? 0
+        if new < old {
+            if let grownAt, now - grownAt < 3 {
+                hold = min(max(hold * 2, 20), 120)
+                holdUntil = now + hold
+            } else {
+                hold = 0
+            }
+            grownAt = nil; value = next
+        } else if new > old {
+            if now < holdUntil { retryAt = holdUntil; return }
+            grownAt = now; value = next
+        }
+    }
+}
+
 /// One Live note shared by every Mac window and its persistent menu-bar control.
 /// Uses the iOS model flags, but never starts an iPhone ActivityKit activity.
 @MainActor
@@ -33,7 +62,8 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
     private var activationObserver: AnyCancellable?
     private var anchorObserver: AnyCancellable?
     private var roomObserver: AnyCancellable?
-    private var titleLimit: CGFloat?
+    private var titleRoom = TitleRoom()
+    private var roomRetry: Task<Void, Never>?
     private var resizeObserver: AnyCancellable?
     private var placed = true
     private var closing = false
@@ -80,7 +110,8 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.placed = false } }
         roomObserver = center.publisher(for: NSWindow.didMoveNotification, object: item.button?.window)
             .handleEvents(receiveOutput: { [weak self] _ in MainActor.assumeIsolated { self?.placed = true } })
-            .merge(with: center.publisher(for: NSApplication.didChangeScreenParametersNotification))
+            .merge(with: center.publisher(for: NSApplication.didChangeScreenParametersNotification)
+                .handleEvents(receiveOutput: { [weak self] _ in MainActor.assumeIsolated { self?.titleRoom = TitleRoom() } }))
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.measureRoom() }
         measureRoom()
@@ -299,7 +330,17 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
 
     private func measureRoom() {
         if placed, let window = item?.button?.window, let screen = window.screen {
-            titleLimit = Self.titleLimit(itemMaxX: window.frame.maxX, leftEdge: screen.auxiliaryTopRightArea?.minX)
+            let limit = Self.titleLimit(itemMaxX: window.frame.maxX, leftEdge: screen.auxiliaryTopRightArea?.minX)
+            let now = ProcessInfo.processInfo.systemUptime
+            titleRoom.offer(limit, at: now)
+            roomRetry?.cancel()
+            if let retryAt = titleRoom.retryAt {
+                // Nothing may move again after the call ends, so ask once more.
+                roomRetry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(retryAt - now))
+                    if !Task.isCancelled { self?.measureRoom() }
+                }
+            }
         }
         refreshLabel()
     }
@@ -320,7 +361,7 @@ final class MacLiveController: NSObject, ObservableObject, NSPopoverDelegate {
         }
         let pinned = note?.isPinned == true ? note?.title : nil
         var label = ""
-        if settings.menuTitle, let pinned, let titleLimit {
+        if settings.menuTitle, let pinned, let titleLimit = titleRoom.value {
             label = Self.compactTitle(pinned, font: button.font ?? .menuBarFont(ofSize: 0), limit: titleLimit)
         }
         let title = label.isEmpty ? "" : "  " + label

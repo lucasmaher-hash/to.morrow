@@ -232,6 +232,34 @@ struct LiveTests {
         #expect(MacLiveController.titleLimit(itemMaxX: 840, leftEdge: nil) == 142)
     }
 
+    /// A crowded bar (call, dictation) moves the item by its own width: titled
+    /// it sits where there is no room, icon only it sits where there is plenty.
+    @Test func titleStopsBouncingWhenTheBarMovesTheItem() {
+        var room = TitleRoom(), changes = 0, now: TimeInterval = 100
+        for _ in 0..<70 { // one minute, a move about every 0.85 s
+            let before = room.value
+            room.offer(before == nil ? 142 : nil, at: now)
+            if room.value != before { changes += 1 }
+            now += 0.85
+        }
+        #expect(changes <= 6)
+        #expect(room.value == nil)
+    }
+
+    @Test func titleReturnsOnceTheBarHasRoomAgain() {
+        var room = TitleRoom()
+        room.offer(142, at: 0)
+        room.offer(60, at: 10) // a real neighbour: shrink at once, no hold
+        #expect(room.value == 60)
+        room.offer(142, at: 11)
+        #expect(room.value == 142)
+        room.offer(nil, at: 12) // that growth was taken back
+        room.offer(142, at: 20)
+        #expect(room.value == nil && room.retryAt == 32)
+        room.offer(142, at: 32)
+        #expect(room.value == 142 && room.retryAt == nil)
+    }
+
     @Test func backgroundImportDeliveryIsSafeWithAnOpenLiveController() async throws {
         let container = try store()
         let live = MacLiveController(context: container.mainContext, presentUI: false)
