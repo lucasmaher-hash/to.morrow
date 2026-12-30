@@ -15,6 +15,13 @@ The native Mac platform page is now saved with build 1.0 (1), five selected full
 and Mac-specific description, promotional text and keywords. Lucas selected automatic release after approval. Exact-build
 TestFlight testing and Add for Review remain his next steps. See the dated Mac evidence below.
 
+## Mac 1.0.1 (2) upload, 30 December 2026
+
+- **sent:** Mac 1.0.1 (2) uploaded from `main` (UI pass and menu bar fix). 106 tests passed
+  (60 shared, 46 Mac). Apple rejected 1.0 (2) first because 1.0 is already approved.
+- **open:** processing, create version 1.0.1 in App Store Connect, check screenshots, add for review.
+- **open:** iOS 1.4.1 (10) is uploaded (23 December) but not public yet (store shows 1.4).
+
 ## Recommended next order
 
 1. Prepare iOS 1.4 with a new build number (recommend 9 only if App Store Connect
