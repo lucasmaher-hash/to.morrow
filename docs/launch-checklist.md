@@ -19,7 +19,8 @@ TestFlight testing and Add for Review remain his next steps. See the dated Mac e
 
 - **sent:** Mac 1.0.1 (2) uploaded from `main` (UI pass and menu bar fix). 106 tests passed
   (60 shared, 46 Mac). Apple rejected 1.0 (2) first because 1.0 is already approved.
-- **open:** processing, create version 1.0.1 in App Store Connect, check screenshots, add for review.
+- **sent:** Lucas chose 1.1 instead. Mac 1.1 (3) uploaded the same night, use this build.
+- **open:** processing, create version 1.1 in App Store Connect, check screenshots, add for review.
 - **open:** iOS 1.4.1 (10) is uploaded (23 December) but not public yet (store shows 1.4).
 
 ## Recommended next order
